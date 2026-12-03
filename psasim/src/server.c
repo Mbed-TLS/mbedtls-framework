@@ -15,8 +15,7 @@
 #include "psa_manifest/manifest.h"
 #include "psa_functions_codes.h"
 
-/* Includes from mbedtls */
-#include "mbedtls/version.h"
+/* Crypto library includes */
 #include "psa/crypto.h"
 
 #ifdef DEBUG
@@ -55,9 +54,10 @@ int psa_server_main(int argc, char *argv[])
     extern psa_status_t psa_crypto_call(psa_msg_t msg);
     extern psa_status_t psa_crypto_close(void);
 
-#if defined(MBEDTLS_VERSION_C)
-    const char *mbedtls_version = mbedtls_version_get_string_full();
-    SERVER_PRINT("%s", mbedtls_version);
+#if defined(TF_PSA_CRYPTO_VERSION_STRING_FULL)
+    SERVER_PRINT("%s", TF_PSA_CRYPTO_VERSION_STRING_FULL);
+#elif defined(MBEDTLS_VERSION_STRING_FULL)
+    SERVER_PRINT("%s", MBEDTLS_VERSION_STRING_FULL);
 #endif
 
     parse_input_args(argc, argv);

@@ -329,8 +329,7 @@ sub client_calls_header
 #include "psa_functions_codes.h"
 #include "psa_sim_serialise.h"
 
-/* Includes from mbedtls */
-#include "mbedtls/version.h"
+/* Crypto library includes */
 #include "psa/crypto.h"
 
 #define CLIENT_PRINT(fmt, ...) \
@@ -390,13 +389,15 @@ int psa_crypto_call(int function,
 
 psa_status_t psa_crypto_init(void)
 {
-    const char *mbedtls_version;
     uint8_t *result = NULL;
     size_t result_length;
     psa_status_t status = PSA_ERROR_CORRUPTION_DETECTED;
 
-    mbedtls_version = mbedtls_version_get_string_full();
-    CLIENT_PRINT("%s", mbedtls_version);
+#if defined(TF_PSA_CRYPTO_VERSION_STRING_FULL)
+    CLIENT_PRINT("%s", TF_PSA_CRYPTO_VERSION_STRING_FULL);
+#elif defined(MBEDTLS_VERSION_STRING_FULL)
+    CLIENT_PRINT("%s", MBEDTLS_VERSION_STRING_FULL);
+#endif
 
     CLIENT_PRINT("My PID: %d", getpid());
 
