@@ -29,6 +29,7 @@ my @skip_functions = (
     'mbedtls_psa_get_stats', # uses unsupported type
     'mbedtls_psa_platform_get_builtin_key', # not in the default config, uses unsupported type
     'psa_get_key_slot_number', # not in the default config, uses unsupported type
+    'psa_reset_key_attributes', # operates on the client's local attributes
     'psa_key_derivation_verify_bytes', # not implemented yet
     'psa_key_derivation_verify_key', # not implemented yet
 );
