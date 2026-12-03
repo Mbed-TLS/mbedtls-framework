@@ -4,7 +4,6 @@
  */
 
 #include "psa/crypto.h"
-#include "../tf-psa-crypto/core/tf_psa_crypto_common.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,9 +25,7 @@ int psa_cipher_encrypt_decrypt_main(void)
     uint8_t original[BUFFER_SIZE] = { 0 };
     uint8_t encrypt[BUFFER_SIZE] = { 0 };
     uint8_t decrypt[BUFFER_SIZE] = { 0 };
-    /* We need to tell the compiler that we meant to leave out the null character. */
-    const uint8_t key_bytes[32] MBEDTLS_ATTRIBUTE_UNTERMINATED_STRING =
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const uint8_t key_bytes[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     size_t encrypted_length;
     size_t decrypted_length;
 
@@ -50,7 +47,7 @@ int psa_cipher_encrypt_decrypt_main(void)
     psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
     psa_set_key_bits(&attributes, 256);
 
-    status = psa_import_key(&attributes, key_bytes, sizeof(key_bytes), &key_id);
+    status = psa_import_key(&attributes, key_bytes, sizeof(key_bytes) - 1, &key_id);
     if (status != PSA_SUCCESS) {
         printf("psa_import_key failed\n");
         return EXIT_FAILURE;
