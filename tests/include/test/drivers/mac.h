@@ -23,9 +23,18 @@ typedef struct {
     unsigned long hits;
     /* Status returned by the last MAC driver function call. */
     psa_status_t driver_status;
+    /* Count the amount of times each MAC driver function is called. */
+    unsigned long hits_compute;
+    unsigned long hits_verify;
+    unsigned long hits_sign_setup;
+    unsigned long hits_verify_setup;
+    unsigned long hits_update;
+    unsigned long hits_sign_finish;
+    unsigned long hits_verify_finish;
+    unsigned long hits_abort;
 } mbedtls_test_driver_mac_hooks_t;
 
-#define MBEDTLS_TEST_DRIVER_MAC_INIT { 0, 0, 0 }
+#define MBEDTLS_TEST_DRIVER_MAC_INIT { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 static inline mbedtls_test_driver_mac_hooks_t
 mbedtls_test_driver_mac_hooks_init(void)
 {
@@ -45,6 +54,16 @@ psa_status_t mbedtls_test_transparent_mac_compute(
     uint8_t *mac,
     size_t mac_size,
     size_t *mac_length);
+
+psa_status_t mbedtls_test_transparent_mac_verify(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *key_buffer,
+    size_t key_buffer_size,
+    psa_algorithm_t alg,
+    const uint8_t *input,
+    size_t input_length,
+    const uint8_t *mac,
+    size_t mac_length);
 
 psa_status_t mbedtls_test_transparent_mac_sign_setup(
     mbedtls_transparent_test_driver_mac_operation_t *operation,
@@ -89,6 +108,16 @@ psa_status_t mbedtls_test_opaque_mac_compute(
     uint8_t *mac,
     size_t mac_size,
     size_t *mac_length);
+
+psa_status_t mbedtls_test_opaque_mac_verify(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *key_buffer,
+    size_t key_buffer_size,
+    psa_algorithm_t alg,
+    const uint8_t *input,
+    size_t input_length,
+    const uint8_t *mac,
+    size_t mac_length);
 
 psa_status_t mbedtls_test_opaque_mac_sign_setup(
     mbedtls_opaque_test_driver_mac_operation_t *operation,
