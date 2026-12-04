@@ -1,7 +1,9 @@
 /** \file psa_crypto_stubs.c
  *
- * \brief Stub functions when MBEDTLS_PSA_CRYPTO_CLIENT is enabled but
+ * \brief Stub functions for Mbed TLS 3.6 tests without a crypto provider.
+ *        Used when MBEDTLS_PSA_CRYPTO_CLIENT is enabled but
  *        MBEDTLS_PSA_CRYPTO_C is disabled.
+ *        Later versions use PSASIM and no longer need these stubs.
  */
 
 /*
@@ -12,6 +14,7 @@
 #include "test_common.h"
 #include <psa/crypto.h>
 
+#if defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR < 4
 #if defined(MBEDTLS_PSA_CRYPTO_CLIENT) && !defined(MBEDTLS_PSA_CRYPTO_C)
 
 psa_status_t psa_generate_random(uint8_t *output,
@@ -132,3 +135,4 @@ psa_status_t psa_hash_compute(psa_algorithm_t alg,
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_CLIENT && !MBEDTLS_PSA_CRYPTO_C */
+#endif /* defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR < 4 */
