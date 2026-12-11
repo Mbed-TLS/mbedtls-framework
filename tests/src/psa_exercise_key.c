@@ -1113,8 +1113,7 @@ int mbedtls_test_psa_exported_key_sanity_check(
         }
     } else
     if (PSA_KEY_TYPE_IS_DH_PUBLIC_KEY(type) || PSA_KEY_TYPE_IS_DH_KEY_PAIR(type)) {
-        TEST_ASSERT(exported_length ==
-                    PSA_EXPORT_PUBLIC_KEY_OUTPUT_SIZE(type, bits));
+        TEST_EQUAL(exported_length, PSA_EXPORT_KEY_OUTPUT_SIZE(type, bits));
     } else
 
 #if defined(PSA_WANT_KEY_TYPE_ML_DSA_PUBLIC_KEY)
