@@ -9,8 +9,11 @@
 
 #if defined(PSA_CRYPTO_DRIVER_TEST)
 #include "psa_crypto_mac.h"
+#include "psa_crypto_core.h"
 
 #include "test/drivers/mac.h"
+
+#include "mbedtls/constant_time.h"
 
 #if defined(MBEDTLS_TEST_LIBTESTDRIVER1)
 #include LIBTESTDRIVER1_PSA_DRIVER_INTERNAL_HEADER(psa_crypto_mac.h)
@@ -31,6 +34,7 @@ psa_status_t mbedtls_test_transparent_mac_compute(
     size_t *mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_compute++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -67,6 +71,70 @@ psa_status_t mbedtls_test_transparent_mac_compute(
     return mbedtls_test_driver_mac_hooks.driver_status;
 }
 
+psa_status_t mbedtls_test_transparent_mac_verify(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *key_buffer,
+    size_t key_buffer_size,
+    psa_algorithm_t alg,
+    const uint8_t *input,
+    size_t input_length,
+    const uint8_t *mac,
+    size_t mac_length)
+{
+    mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify++;
+
+    if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
+        mbedtls_test_driver_mac_hooks.driver_status =
+            mbedtls_test_driver_mac_hooks.forced_status;
+    } else {
+        uint8_t actual_mac[PSA_MAC_MAX_SIZE];
+        size_t actual_mac_length = 0;
+        /* The built-in one-shot MAC compute entry point reports the
+         * buffer size it is given as the MAC length, so pass the exact
+         * MAC length, like the core does. */
+        size_t mac_size = PSA_MAC_LENGTH(psa_get_key_type(attributes),
+                                         psa_get_key_bits(attributes),
+                                         alg);
+
+#if defined(MBEDTLS_TEST_LIBTESTDRIVER1) && \
+        defined(LIBTESTDRIVER1_MBEDTLS_PSA_BUILTIN_MAC)
+        mbedtls_test_driver_mac_hooks.driver_status =
+            libtestdriver1_mbedtls_psa_mac_compute(
+                (const libtestdriver1_psa_key_attributes_t *) attributes,
+                key_buffer, key_buffer_size, alg,
+                input, input_length,
+                actual_mac, mac_size, &actual_mac_length);
+#elif defined(MBEDTLS_PSA_BUILTIN_MAC)
+        mbedtls_test_driver_mac_hooks.driver_status =
+            mbedtls_psa_mac_compute(
+                attributes, key_buffer, key_buffer_size, alg,
+                input, input_length,
+                actual_mac, mac_size, &actual_mac_length);
+#else
+        (void) attributes;
+        (void) key_buffer;
+        (void) key_buffer_size;
+        (void) alg;
+        (void) input;
+        (void) input_length;
+        mbedtls_test_driver_mac_hooks.driver_status = PSA_ERROR_NOT_SUPPORTED;
+#endif
+
+        if (mbedtls_test_driver_mac_hooks.driver_status == PSA_SUCCESS) {
+            if (mac_length != actual_mac_length ||
+                mbedtls_ct_memcmp(mac, actual_mac, actual_mac_length) != 0) {
+                mbedtls_test_driver_mac_hooks.driver_status =
+                    PSA_ERROR_INVALID_SIGNATURE;
+            }
+        }
+
+        mbedtls_platform_zeroize(actual_mac, sizeof(actual_mac));
+    }
+
+    return mbedtls_test_driver_mac_hooks.driver_status;
+}
+
 psa_status_t mbedtls_test_transparent_mac_sign_setup(
     mbedtls_transparent_test_driver_mac_operation_t *operation,
     const psa_key_attributes_t *attributes,
@@ -75,6 +143,7 @@ psa_status_t mbedtls_test_transparent_mac_sign_setup(
     psa_algorithm_t alg)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_sign_setup++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -115,6 +184,7 @@ psa_status_t mbedtls_test_transparent_mac_verify_setup(
     psa_algorithm_t alg)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify_setup++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -153,6 +223,7 @@ psa_status_t mbedtls_test_transparent_mac_update(
     size_t input_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_update++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -185,6 +256,7 @@ psa_status_t mbedtls_test_transparent_mac_sign_finish(
     size_t *mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_sign_finish++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -217,6 +289,7 @@ psa_status_t mbedtls_test_transparent_mac_verify_finish(
     size_t mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify_finish++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -246,6 +319,7 @@ psa_status_t mbedtls_test_transparent_mac_abort(
     mbedtls_transparent_test_driver_mac_operation_t *operation)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_abort++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -279,6 +353,7 @@ psa_status_t mbedtls_test_opaque_mac_compute(
     size_t *mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_compute++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -299,6 +374,37 @@ psa_status_t mbedtls_test_opaque_mac_compute(
     return mbedtls_test_driver_mac_hooks.driver_status;
 }
 
+psa_status_t mbedtls_test_opaque_mac_verify(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *key_buffer,
+    size_t key_buffer_size,
+    psa_algorithm_t alg,
+    const uint8_t *input,
+    size_t input_length,
+    const uint8_t *mac,
+    size_t mac_length)
+{
+    mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify++;
+
+    if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
+        mbedtls_test_driver_mac_hooks.driver_status =
+            mbedtls_test_driver_mac_hooks.forced_status;
+    } else {
+        (void) attributes;
+        (void) key_buffer;
+        (void) key_buffer_size;
+        (void) alg;
+        (void) input;
+        (void) input_length;
+        (void) mac;
+        (void) mac_length;
+        mbedtls_test_driver_mac_hooks.driver_status = PSA_ERROR_NOT_SUPPORTED;
+    }
+
+    return mbedtls_test_driver_mac_hooks.driver_status;
+}
+
 psa_status_t mbedtls_test_opaque_mac_sign_setup(
     mbedtls_opaque_test_driver_mac_operation_t *operation,
     const psa_key_attributes_t *attributes,
@@ -307,6 +413,7 @@ psa_status_t mbedtls_test_opaque_mac_sign_setup(
     psa_algorithm_t alg)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_sign_setup++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -334,6 +441,7 @@ psa_status_t mbedtls_test_opaque_mac_verify_setup(
     psa_algorithm_t alg)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify_setup++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -359,6 +467,7 @@ psa_status_t mbedtls_test_opaque_mac_update(
     size_t input_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_update++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -380,6 +489,7 @@ psa_status_t mbedtls_test_opaque_mac_sign_finish(
     size_t *mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_sign_finish++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -401,6 +511,7 @@ psa_status_t mbedtls_test_opaque_mac_verify_finish(
     size_t mac_length)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_verify_finish++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
@@ -419,6 +530,7 @@ psa_status_t mbedtls_test_opaque_mac_abort(
     mbedtls_opaque_test_driver_mac_operation_t *operation)
 {
     mbedtls_test_driver_mac_hooks.hits++;
+    mbedtls_test_driver_mac_hooks.hits_abort++;
 
     if (mbedtls_test_driver_mac_hooks.forced_status != PSA_SUCCESS) {
         mbedtls_test_driver_mac_hooks.driver_status =
