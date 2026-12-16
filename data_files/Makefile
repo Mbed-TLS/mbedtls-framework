@@ -2070,6 +2070,42 @@ server6-ss-child.crt: server6-ss-child.csr server5-selfsigned.crt server5.key se
 		-days 3650 -sha256 -in $< -out $@
 all_final += server6-ss-child.crt
 
+# Self-issued intermediate CA (same name as its issuer, different key), as
+# used for key rollover. RFC 5280 section 6.1.4(l) excludes self-issued
+# certificates from pathLenConstraint checks.
+# self-issued-ca.crt (pathlen=0) -> self-issued-int-ca.crt (self-issued)
+#     -> self-issued-server.crt                          (valid)
+#     -> self-issued-int-ca2.crt -> self-issued-server2.crt (invalid)
+self_issued_ca_name = "C=NL,O=PolarSSL,CN=PolarSSL Test Self-Issued CA"
+self_issued_validity = not_before=20260101000000 not_after=20501231235959
+self-issued-ca.crt: server5.key
+	$(MBEDTLS_CERT_WRITE) selfsign=1 issuer_key=$< issuer_name=$(self_issued_ca_name) \
+		is_ca=1 max_pathlen=0 key_usage=key_cert_sign,crl_sign serial=1 $(self_issued_validity) md=SHA256 output_file=$@
+all_final += self-issued-ca.crt
+self-issued-int-ca.crt: self-issued-ca.crt server5.key server6.key
+	$(MBEDTLS_CERT_WRITE) subject_key=server6.key subject_name=$(self_issued_ca_name) \
+		issuer_crt=self-issued-ca.crt issuer_key=server5.key \
+		is_ca=1 key_usage=key_cert_sign,crl_sign serial=2 $(self_issued_validity) md=SHA256 output_file=$@
+all_final += self-issued-int-ca.crt
+self-issued-server.crt: self-issued-int-ca.crt server6.key server7.key
+	$(MBEDTLS_CERT_WRITE) subject_key=server7.key subject_name="C=NL,O=PolarSSL,CN=localhost" \
+		issuer_crt=self-issued-int-ca.crt issuer_key=server6.key \
+		serial=3 $(self_issued_validity) md=SHA256 output_file=$@
+all_final += self-issued-server.crt
+self-issued-int-ca2.crt: self-issued-int-ca.crt server6.key cli2.key
+	$(MBEDTLS_CERT_WRITE) subject_key=cli2.key subject_name="C=NL,O=PolarSSL,CN=PolarSSL Test Intermediate CA under Self-Issued CA" \
+		issuer_crt=self-issued-int-ca.crt issuer_key=server6.key \
+		is_ca=1 key_usage=key_cert_sign,crl_sign serial=4 $(self_issued_validity) md=SHA256 output_file=$@
+all_final += self-issued-int-ca2.crt
+self-issued-server2.crt: self-issued-int-ca2.crt cli2.key server7.key
+	$(MBEDTLS_CERT_WRITE) subject_key=server7.key subject_name="C=NL,O=PolarSSL,CN=localhost" \
+		issuer_crt=self-issued-int-ca2.crt issuer_key=cli2.key \
+		serial=5 $(self_issued_validity) md=SHA256 output_file=$@
+all_final += self-issued-server2.crt
+self-issued-server_int-ca.crt: self-issued-server.crt self-issued-int-ca.crt
+	cat $^ > $@
+all_final += self-issued-server_int-ca.crt
+
 
 ################################################################
 ### Generate certificates for CRT write check tests
