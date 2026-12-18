@@ -223,8 +223,8 @@ class ChangeLog:
                 if entry_file and not self.valid_entry_line(line, first_line):
                     raise InputFormatError(
                         filename, line_number,
-                        'Expected "   * " followed by text' if first_line else
-                        'Expected "   * " or a continuation indented by at least 5 spaces')
+                        'Expected 3 spaces, an asterisk, a space and text' if first_line else
+                        'Expected a new bullet or a continuation indented by at least 5 spaces')
                 if not self._only_url_re.match(line) and \
                    len(line) > MAX_LINE_LENGTH:
                     long_url_msg = '. URL exceeding length limit must be alone in its line.' \
