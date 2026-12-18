@@ -262,6 +262,8 @@ class ChangeLog:
         """Add changelog entries from a file.
         """
         text = input_stream.read()
+        if not text.strip():
+            raise InputFormatError(input_stream.name, 1, 'Empty changelog entry file')
         if not text.endswith('\n'):
             raise InputFormatError(input_stream.name, text.count('\n') + 1,
                                    'File does not end with a newline')
