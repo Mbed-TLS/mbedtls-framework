@@ -217,21 +217,19 @@ class ChangeLog:
                                        'Unknown category: "{}"',
                                        category.name)
 
-            body_split = category.body.splitlines()
-
-            for line_number, line in enumerate(body_split, 1):
-                if entry_file and not self.valid_entry_line(line, line_number == 1):
+            body_start = line_offset + category.body_line
+            for line_number, line in enumerate(category.body.splitlines(), body_start):
+                first_line = line_number == body_start
+                if entry_file and not self.valid_entry_line(line, first_line):
                     raise InputFormatError(
-                        filename,
-                        line_offset + category.body_line + line_number - 1,
-                        'Expected "   * " followed by text' if line_number == 1 else
+                        filename, line_number,
+                        'Expected "   * " followed by text' if first_line else
                         'Expected "   * " or a continuation indented by at least 5 spaces')
                 if not self._only_url_re.match(line) and \
                    len(line) > MAX_LINE_LENGTH:
                     long_url_msg = '. URL exceeding length limit must be alone in its line.' \
                         if self._has_url_re.match(line) else ""
-                    raise InputFormatError(filename,
-                                           line_offset + category.body_line + line_number - 1,
+                    raise InputFormatError(filename, line_number,
                                            'Line is longer than allowed: '
                                            'Length {} (Max {}){}',
                                            len(line), MAX_LINE_LENGTH,
