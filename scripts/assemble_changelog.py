@@ -190,8 +190,17 @@ class ChangeLog:
     _incomplete_version_number_re = re.compile(r'.*\.[A-Za-z]')
     _only_url_re = re.compile(r'^\s*\w+://\S+\s*$')
     _has_url_re = re.compile(r'.*://.*')
-    _entry_start_re = re.compile(r'   \* \S.*\Z')
-    _continuation_re = re.compile(r'     \S.*\Z')
+    _entry_start_re = re.compile(r'   \* \S')
+    _continuation_re = re.compile(r' {5,}\S')
+
+    @classmethod
+    def valid_entry_line(cls, line, first_line):
+        """Each category starts with a bullet and may contain further bullets."""
+        if cls._entry_start_re.match(line):
+            return True
+        if first_line:
+            return False
+        return not line or cls._continuation_re.match(line) is not None
 
     def add_categories_from_text(self, filename, line_offset,
                                  text, allow_unknown_category,
@@ -214,15 +223,12 @@ class ChangeLog:
             body_split = category.body.splitlines()
 
             for line_number, line in enumerate(body_split, 1):
-                if entry_file:
-                    pattern = (self._entry_start_re if line_number == 1
-                               else self._continuation_re)
-                    if (line or line_number == 1) and not pattern.fullmatch(line):
-                        raise InputFormatError(
-                            filename,
-                            line_offset + category.body_line + line_number - 1,
-                            'Malformed entry line: expected one "   * " start and '
-                            'five-space continuations')
+                if entry_file and not self.valid_entry_line(line, line_number == 1):
+                    raise InputFormatError(
+                        filename,
+                        line_offset + category.body_line + line_number - 1,
+                        'Expected "   * " followed by text' if line_number == 1 else
+                        'Expected "   * " or a continuation indented by at least 5 spaces')
                 if not self._only_url_re.match(line) and \
                    len(line) > MAX_LINE_LENGTH:
                     long_url_msg = '. URL exceeding length limit must be alone in its line.' \
