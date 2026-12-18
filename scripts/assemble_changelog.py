@@ -237,13 +237,6 @@ class ChangeLog:
 
             self.categories[category.name] += category.body
 
-    @staticmethod
-    def require_final_newline(filename, text):
-        """Reject input files that do not end with a newline character."""
-        if not text.endswith('\n'):
-            raise InputFormatError(filename, text.count('\n') + 1,
-                                   'File does not end with a newline')
-
     def __init__(self, input_stream, changelog_format):
         """Create a changelog object.
 
@@ -269,7 +262,9 @@ class ChangeLog:
         """Add changelog entries from a file.
         """
         text = input_stream.read()
-        self.require_final_newline(input_stream.name, text)
+        if not text.endswith('\n'):
+            raise InputFormatError(input_stream.name, text.count('\n') + 1,
+                                   'File does not end with a newline')
         self.add_categories_from_text(input_stream.name, 1,
                                       text, entry_file=True)
 
