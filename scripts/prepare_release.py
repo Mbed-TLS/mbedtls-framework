@@ -4,7 +4,12 @@
 This script constructs a release candidate branch and release artifacts.
 It must run from a clean git worktree with initialized, clean git submodules.
 When making an Mbed TLS >=4 release, the tf-psa-crypto submodule should
-already contain a TF-PSA-Crypto release candidate.
+already contain a TF-PSA-Crypto release candidate with committed generated files.
+Run --only-step=genfiles in TF-PSA-Crypto first, then update the Mbed TLS
+submodule pointer. Run --only-step=genfiles in Mbed TLS before archiving.
+The version step commits any requested shared library version changes
+separately from the product version. Omitted SO versions stay unchanged.
+The script rejects SO downgrades before making any commits.
 This script will update the checked out git branch, if any.
 On normal exit, the worktree contains the release candidate commit.
 
@@ -107,6 +112,10 @@ class Options(typing.NamedTuple):
     release_version: str
     # GNU tar command.
     tar_command: str
+    # Optional shared library versions for the current product.
+    so_crypto: Optional[int] = None
+    so_tls: Optional[int] = None
+    so_x509: Optional[int] = None
 
 DEFAULT_OPTIONS = Options(
     artifact_directory=None,
@@ -203,6 +212,30 @@ class Info:
         self._product_machine_name = \
             self._product_machine_name_from_human_name(self._product_human_name)
 
+    def current_so_version(self, library: str) -> int:
+        """Read the SO version from the files updated by bump_version.sh."""
+        cmake = self.top_dir / 'CMakeLists.txt'
+        if self.product_machine_name == 'tf-psa-crypto':
+            pattern = r'set\(TF_PSA_CRYPTO_SOVERSION\s+(\d+)\)'
+        elif self.old_version.startswith('3.6.'):
+            cmake = self.top_dir / 'library/CMakeLists.txt'
+            pattern = (r'set_target_properties\(\$\{mbed' + library +
+                       r'_target\} .* SOVERSION (\d+)\)')
+        else:
+            pattern = rf'set\(MBEDTLS_{library.upper()}_SOVERSION\s+(\d+)\)'
+        match = re.search(r'^\s*' + pattern, cmake.read_text(encoding='utf-8'), re.MULTILINE)
+        if not match:
+            raise InformationGatheringError(f'Cannot determine --so-{library} from {cmake}')
+        current = int(match.group(1))
+        if self.product_machine_name == 'mbedtls':
+            makefile = self.top_dir / 'library/Makefile'
+            match = re.search(rf'^SOEXT_{library.upper()}\?=so\.(\d+)$',
+                              makefile.read_text(encoding='utf-8'), re.MULTILINE)
+            if not match or int(match.group(1)) != current:
+                raise InformationGatheringError(
+                    f'Inconsistent --so-{library} in {cmake} and {makefile}')
+        return current
+
     @property
     def product_human_name(self) -> str:
         """Human-readable product name, e.g. 'Mbed TLS'."""
@@ -285,26 +318,6 @@ class Step:
         timestamp = self.read_git(['show', '--no-patch', '--pretty=%ct', what],
                                   where=where)
         return int(timestamp)
-
-    def git_index_as_tree_ish(self,
-                              where: Optional[PathOrString] = None) -> str:
-        """Return a git tree-ish corresponding to the index.
-
-        Pass `where` to specify a submodule.
-        """
-        raw = self.read_git(['write-tree'], where=where)
-        return raw.decode('ascii').strip()
-
-    def commit_datetime(self,
-                        where: Optional[PathOrString] = None,
-                        what: str = 'HEAD') -> datetime.datetime:
-        """Return the time of the given commit.
-
-        Pass `where` to specify a submodule.
-        Pass `what` to specify a commit (default: ``HEAD``).
-        """
-        timestamp = self.commit_timestamp(where=where, what=what)
-        return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc)
 
     def assert_git_status(self) -> None:
         """Abort if the working directory is not clean (no git changes).
@@ -458,14 +471,9 @@ class AssembleChangelogStep(Step):
 
 
 class BumpVersionStep(Step):
-    """Bump the product version and commit the result.
-
-    Do nothing if the product version is already as expected.
+    """Bump the product version and optionally the shared library versions.
 
     Note: this step does not check or affect submodules.
-
-    Note: this step does not currently handle ABI version bumps,
-    only product version bumps.
     """
 
     @classmethod
@@ -480,13 +488,129 @@ class BumpVersionStep(Step):
         'tests/suites',
     ]
 
+    def __init__(self, options: Options, info: Info) -> None:
+        super().__init__(options, info)
+        # All steps are initialized before the changelog step can commit.
+        if (info.product_machine_name == 'tf-psa-crypto' and
+                (options.so_tls is not None or options.so_x509 is not None)):
+            raise InformationGatheringError('TF-PSA-Crypto only supports --so-crypto')
+        self.so_args = []  # type: List[str]
+        for library in ('crypto', 'tls', 'x509'):
+            version = getattr(options, 'so_' + library)
+            if version is None:
+                continue
+            current = info.current_so_version(library)
+            if version < current:
+                raise InformationGatheringError(
+                    f'Cannot downgrade --so-{library} from {current} to {version}')
+            if version > current:
+                self.so_args.extend(['--so-' + library, str(version)])
+
     def run(self) -> None:
-        """Bump the product version if needed."""
-        subprocess.check_call(['scripts/bump_version.sh',
-                               '--version', self.info.version],
+        """Keep SO adjustments separate so they can be reviewed independently."""
+        command = ['scripts/bump_version.sh', '--version', self.info.version]
+        # The shell scripts also read these variables from the environment.
+        # Only apply values explicitly requested for this product.
+        env = os.environ.copy()
+        for name in ('SO_CRYPTO', 'SO_TLS', 'SO_X509'):
+            env.pop(name, None)
+        files = self.FILES_WITH_VERSION.copy()
+        if self.info.product_machine_name == 'mbedtls':
+            files.extend(['library/CMakeLists.txt', 'library/Makefile'])
+        subprocess.check_call(command, cwd=self.info.top_dir, env=env)
+        self.git_commit_maybe(files, 'Bump version to ' + self.info.version)
+        if self.so_args:
+            subprocess.check_call(command + self.so_args, cwd=self.info.top_dir, env=env)
+            self.git_commit_maybe(files, 'Bump shared library versions ' + ' '.join(self.so_args))
+
+
+class GeneratedFilesStep(Step):
+    """Generate release files and commit them in the current product."""
+
+    @classmethod
+    def name(cls) -> str:
+        return 'genfiles'
+
+    @staticmethod
+    def list_project_generated_files(project_dir: pathlib.Path) -> List[str]:
+        """List generated paths relative to a product root."""
+        output = subprocess.check_output(
+            ['framework/scripts/make_generated_files.py', '--list'],
+            cwd=project_dir, encoding='utf-8')
+        return output.splitlines()
+
+    def generated_files(self) -> List[str]:
+        """Validate the generator's paths before using them as Git pathspecs."""
+        files = self.list_project_generated_files(self.info.top_dir)
+        for name in files:
+            path = pathlib.PurePosixPath(name)
+            if (not name or path.is_absolute() or '..' in path.parts or
+                    '.git' in path.parts or name == '.'):
+                raise ValueError('Invalid generated-file path: ' + name)
+            if any(name == sub or name.startswith(sub + '/')
+                   for sub in self.info.submodules if sub):
+                raise ValueError('Invalid generated-file path: ' + name)
+            if (self.info.top_dir.resolve() not in
+                    (self.info.top_dir / name).resolve().parents):
+                raise ValueError('Invalid generated-file path: ' + name)
+        return files
+
+    @staticmethod
+    def stop_ignoring_generated_files(content: str) -> str:
+        """Comment marked ignore rules once."""
+        lines = []
+        in_block = False
+        for line in content.splitlines(keepends=True):
+            if '###START_GENERATED_FILES###' in line:
+                in_block = True
+            if in_block:
+                line = '#' + line
+            if '###END_GENERATED_FILES###' in line:
+                in_block = False
+            line = line.replace('###START_GENERATED_FILES###',
+                                '###START_COMMENTED_GENERATED_FILES###')
+            line = line.replace('###END_GENERATED_FILES###',
+                                '###END_COMMENTED_GENERATED_FILES###')
+            lines.append(line)
+        return ''.join(lines)
+
+    @staticmethod
+    def turn_off_gen_files(content: str) -> str:
+        """Default to committed files in CMake builds."""
+        return re.sub(r'(option\(GEN_FILES\b.*)\bON\)', r'\g<1>OFF)', content)
+
+    def assert_preconditions(self) -> None:
+        super().assert_preconditions()
+        self.call_git(['diff', '--cached', '--quiet', '--ignore-submodules=none'])
+        if not self.read_git(['branch', '--show-current']).strip():
+            raise Exception('Check out the intended genfiles branch before generating files')
+        if self.info.product_machine_name == 'mbedtls' and self.info.version.startswith('3.6.'):
+            raise Exception('The framework generator does not support Mbed TLS 3.6')
+        self.generated_files()
+
+    def run(self) -> None:
+        files = self.generated_files()
+        subprocess.check_call(['framework/scripts/make_generated_files.py'],
                               cwd=self.info.top_dir)
-        self.git_commit_maybe(self.FILES_WITH_VERSION,
-                              'Bump version to ' + self.info.version)
+        for name in files:
+            if not (self.info.top_dir / name).is_file():
+                raise Exception('Generator did not create: ' + name)
+
+        tracked = self.read_git(['ls-files', '-z']).decode('utf-8').split('\0')
+        settings = [name for name in tracked if name == 'CMakeLists.txt' or
+                    pathlib.PurePosixPath(name).name == '.gitignore']
+        for name in settings:
+            transform = (self.turn_off_gen_files if name == 'CMakeLists.txt' else
+                         self.stop_ignoring_generated_files)
+            self.edit_file(name, transform)
+        if settings:
+            self.call_git(['add', '--'] + [':(literal)' + name for name in settings])
+        if files:
+            self.call_git(['add', '--force', '--'] +
+                          [':(literal)' + name for name in files])
+        if self.read_git(['diff', '--cached', '--name-only', '-z']):
+            self.call_git(['commit', '--signoff', '-m',
+                           'Add generated files for ' + self.info.version])
 
 
 class ArchiveStep(Step):
@@ -497,30 +621,20 @@ class ArchiveStep(Step):
         return 'archive'
 
     def tar_git_files(self, plain_tar_path: str, prefix: str) -> None:
-        """Create an uncompressed tar files with the git contents."""
-        # We archive the index, not the commit 'HEAD', because
-        # we may have modified some files to turn off GEN_FILES.
-        # We do use the commit mtime rather than the current time,
-        # however, for reproducibility.
-        # A downside of not archiving a commit is that the archive won't
-        # contain an extended header with the commit ID that
-        # `git get-tar-commit-id` could retrieve. If we change to releasing
-        # an exact commit, we should make sure that the commit gets published.
-        index = self.git_index_as_tree_ish()
+        """Create an uncompressed tar file from the committed trees."""
         mtime = self.commit_timestamp()
         # Note that `git archive --mtime=...` requires Git >= 2.40.0.
         self.call_git(['archive', '--format=tar',
                        '--mtime', str(mtime),
                        '--prefix', prefix,
                        '--output', plain_tar_path,
-                       index])
+                       'HEAD'])
         for submodule in self.info.submodules:
-            index = self.git_index_as_tree_ish(where=submodule)
             mtime = self.commit_timestamp(where=submodule)
             data = self.read_git(['archive', '--format=tar',
                                   '--mtime', str(mtime),
                                   '--prefix', prefix + submodule + '/',
-                                  index],
+                                  'HEAD'],
                                  where=submodule)
             subprocess.run([self.options.tar_command, '--catenate',
                             '-f', plain_tar_path,
@@ -528,96 +642,9 @@ class ArchiveStep(Step):
                            input=data,
                            check=True)
 
-    GEN_FILES_FILES = [
-        'CMakeLists.txt',
-        'tf-psa-crypto/CMakeLists.txt',
-    ]
-
-    @staticmethod
-    def set_gen_files_default_off(old_content: str) -> str:
-        """Make GEN_FILES default off in a build script."""
-        # CMakeLists.txt
-        new_content = re.sub(r'(option\(GEN_FILES\b.*)\bON\)',
-                             r'\g<1>OFF)',
-                             old_content)
-        return new_content
-
-    def turn_off_gen_files(self) -> None:
-        """Make GEN_FILES default off in build scripts."""
-        for filename in self.GEN_FILES_FILES:
-            path = self.info.top_dir / filename
-            if path.exists():
-                self.edit_file(path, self.set_gen_files_default_off)
-                self.call_git(['add', path.name], where=path.parent)
-
-    def restore_gen_files(self) -> None:
-        """Restore build scripts affected by turn_off_gen_files()."""
-        for filename in self.GEN_FILES_FILES:
-            path = self.info.top_dir / filename
-            if path.exists():
-                self.call_git(['reset', '--', path.name],
-                              where=path.parent)
-                self.call_git(['checkout', '--', path.name],
-                              where=path.parent)
-
-    @staticmethod
-    def list_project_generated_files(project_dir: pathlib.Path) -> List[str]:
-        """Return the list of generated files in the given (sub)project.
-
-        The returned file names are relative to the project root.
-        """
-        raw_list = subprocess.check_output(
-            ['framework/scripts/make_generated_files.py', '--list'],
-            cwd=project_dir)
-        return raw_list.decode('ascii').rstrip('\n').split('\n')
-
-    @staticmethod
-    def update_project_generated_files(project_dir: pathlib.Path) -> None:
-        """Regenerate the generated files in the given (sub)project."""
-        subprocess.check_call(
-            ['framework/scripts/make_generated_files.py'],
-            cwd=project_dir)
-
-    def tar_add_project_generated_files(self,
-                                        plain_tar_path: str,
-                                        project_dir: pathlib.Path,
-                                        project_prefix: str,
-                                        file_list: List[str]) -> None:
-        transform = 's/^/' + project_prefix.replace('/', '\\/') + '/g'
-        commit_datetime = self.commit_datetime(project_dir)
-        file_datetime = commit_datetime + datetime.timedelta(seconds=1)
-        subprocess.check_call([self.options.tar_command, '-r',
-                               '-f', plain_tar_path,
-                               '--transform', transform,
-                               '--owner=root:0', '--group=root:0',
-                               '--mode=a+rX,u+w,go-w',
-                               '--mtime', file_datetime.isoformat(),
-                               '--'] + file_list,
-                              cwd=project_dir)
-
-    def tar_add_generated_files(self, plain_tar_path: str, prefix: str) -> None:
-        """Add generated files to an existing uncompressed tar file."""
-        for project in [os.curdir] + list(self.info.submodules):
-            if project.endswith('/framework') or project == 'framework':
-                continue
-            project_dir = self.info.top_dir / project
-            project_prefix = (prefix if project == os.curdir else
-                              prefix + project + '/')
-            gen_script = project_dir / 'framework/scripts/make_generated_files.py'
-            # Skip submodules that do not use the framework build machinery.
-            if not gen_script.exists():
-                continue
-            file_list = self.list_project_generated_files(project_dir)
-            self.update_project_generated_files(project_dir)
-            self.tar_add_project_generated_files(plain_tar_path,
-                                                 project_dir,
-                                                 project_prefix,
-                                                 file_list)
-
     def create_plain_tar(self, plain_tar_path: str, prefix: str) -> None:
         """Create an uncompressed tar file for the release."""
         self.tar_git_files(plain_tar_path, prefix)
-        self.tar_add_generated_files(plain_tar_path, prefix)
 
     @staticmethod
     def compress_tar(plain_tar_path: str) -> Iterator[str]:
@@ -646,13 +673,11 @@ class ArchiveStep(Step):
     def run(self) -> None:
         """Create the release artifacts."""
         self.artifact_directory.mkdir(exist_ok=True)
-        self.turn_off_gen_files()
         base_name = self.artifact_base_name()
         plain_tar_path = str(self.artifact_path('.tar'))
         self.create_plain_tar(plain_tar_path, base_name + '/')
         compressed_paths = list(self.compress_tar(plain_tar_path))
         self.create_checksum_file(compressed_paths)
-        self.restore_gen_files()
 
 
 class NotesStep(Step):
@@ -761,7 +786,7 @@ We recommend all users should update to take advantage of the bug fixes containe
 
 ## Note
 
-:grey_exclamation: `{archive_name}` is our official release file. `source.tar.gz` and `source.zip` are automatically generated snapshots that GitHub is generating. They do not include submodules or generated files, and [cannot be configured](https://github.com/orgs/community/discussions/6003).
+:grey_exclamation: `{archive_name}` is our official release file. `source.tar.gz` and `source.zip` are automatically generated snapshots that GitHub is generating. They do not include submodule contents, and [cannot be configured](https://github.com/orgs/community/discussions/6003).
 
 ## Checksum
 
@@ -780,6 +805,7 @@ The SHA256 hashes for the archives are:
 ALL_STEPS = [
     AssembleChangelogStep,
     BumpVersionStep,
+    GeneratedFilesStep,
     ArchiveStep,
     NotesStep,
 ] #type: Sequence[typing.Type[Step]]
@@ -820,6 +846,12 @@ def run(options: Options,
         step.assert_preconditions()
         step.run()
 
+def so_version(value: str) -> int:
+    """Parse a non-negative shared library version."""
+    if not re.fullmatch(r'[0-9]+', value):
+        raise argparse.ArgumentTypeError('expected a non-negative integer')
+    return int(value)
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -847,6 +879,12 @@ def main() -> None:
                         help='Release date (YYYY-mm-dd) (default: today)')
     parser.add_argument('--release-version', '-r',
                         help='The version to release (default/empty: from ChangeLog)')
+    parser.add_argument('--so-crypto', type=so_version, metavar='N',
+                        help='SO version of libtfpsacrypto or libmbedcrypto')
+    parser.add_argument('--so-tls', type=so_version, metavar='N',
+                        help='SO version of libmbedtls (Mbed TLS only)')
+    parser.add_argument('--so-x509', type=so_version, metavar='N',
+                        help='SO version of libmbedx509 (Mbed TLS only)')
     parser.add_argument('--tar-command',
                         help='GNU tar command')
     parser.add_argument('--to-step', '-t', metavar='STEP',
@@ -872,10 +910,16 @@ def main() -> None:
         ignore_submodules=args.ignore_submodules,
         release_date=args.release_date,
         release_version=args.release_version,
+        so_crypto=args.so_crypto,
+        so_tls=args.so_tls,
+        so_x509=args.so_x509,
         tar_command=args.tar_command)
 
-    run(options, args.directory,
-        from_step=args.from_step, to_step=args.to_step)
+    try:
+        run(options, args.directory,
+            from_step=args.from_step, to_step=args.to_step)
+    except InformationGatheringError as error:
+        parser.error(str(error))
 
 if __name__ == '__main__':
     main()
