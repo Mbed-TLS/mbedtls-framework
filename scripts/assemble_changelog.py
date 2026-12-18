@@ -126,7 +126,7 @@ class TextChangelogFormat(ChangelogFormat):
         top_version_start = m.start(1)
         top_version_end = m.end(2)
         top_version_title = m.group(1)
-        top_version_body = m.group(2).strip('\n') + '\n'
+        top_version_body = m.group(2).rstrip('\n') + '\n'
         name = re.match(cls._name_re, top_version_title).group(1)
         if cls.is_released_version(top_version_title):
             top_version_end = top_version_start
@@ -202,8 +202,7 @@ class ChangeLog:
             return False
         return not line or cls._continuation_re.match(line) is not None
 
-    def add_categories_from_text(self, filename, line_offset,
-                                 text, allow_unknown_category,
+    def add_categories_from_text(self, filename, line_offset, text,
                                  entry_file=False):
         """Parse a version section or entry file."""
         try:
@@ -213,12 +212,10 @@ class ChangeLog:
                                    e.error_message)
         for category in categories:
             if category.name not in self.categories:
-                if not allow_unknown_category:
-                    raise InputFormatError(filename,
-                                           line_offset + category.title_line,
-                                           'Unknown category: "{}"',
-                                           category.name)
-                self.categories[category.name] = ''
+                raise InputFormatError(filename,
+                                       line_offset + category.title_line,
+                                       'Unknown category: "{}"',
+                                       category.name)
 
             body_split = category.body.splitlines()
 
@@ -265,9 +262,10 @@ class ChangeLog:
         for category in STANDARD_CATEGORIES:
             self.categories[category] = ''
         offset = (self.header + self.top_version_title).count('\n') + 1
-
-        self.add_categories_from_text(input_stream.name, offset,
-                                      top_version_body, True)
+        # Count blank lines before the first category in source locations.
+        body = top_version_body.lstrip('\n')
+        offset += len(top_version_body) - len(body)
+        self.add_categories_from_text(input_stream.name, offset, body)
 
     def add_file(self, input_stream):
         """Add changelog entries from a file.
@@ -275,7 +273,7 @@ class ChangeLog:
         text = input_stream.read()
         self.require_final_newline(input_stream.name, text)
         self.add_categories_from_text(input_stream.name, 1,
-                                      text, False, entry_file=True)
+                                      text, entry_file=True)
 
     def write(self, filename):
         """Write the changelog to the specified file.
