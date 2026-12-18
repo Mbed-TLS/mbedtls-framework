@@ -190,7 +190,7 @@ class ChangeLog:
     _incomplete_version_number_re = re.compile(r'.*\.[A-Za-z]')
     _only_url_re = re.compile(r'^\s*\w+://\S+\s*$')
     _has_url_re = re.compile(r'.*://.*')
-    _entry_start_re = re.compile(r'   \* \S')
+    _entry_start_re = re.compile(r' {3}\* \S')
     _continuation_re = re.compile(r' {5,}\S')
 
     @classmethod
