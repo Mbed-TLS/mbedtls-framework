@@ -1,3 +1,9 @@
+# Identify the project containing framework/psasim.
+PROJECT_NAME := $(shell cat ../../scripts/project_name.txt 2>/dev/null)
+
+ifeq ($(PROJECT_NAME),TF-PSA-Crypto)
+TF_PSA_CRYPTO_PATH ?= ../..
+else
 ifeq ($(wildcard ../../tf-psa-crypto),)
 TF_PSA_CRYPTO_PATH ?= ../..
 MBEDTLS_PATH ?= ../../..
@@ -7,6 +13,7 @@ TF_PSA_CRYPTO_PATH ?= ../../tf-psa-crypto
 endif
 
 include $(TF_PSA_CRYPTO_PATH)/scripts/crypto-common.make
+endif
 
 CFLAGS += -Wall -Werror -std=c99 -D_XOPEN_SOURCE=1 -D_POSIX_C_SOURCE=200809L
 
@@ -14,11 +21,28 @@ ifeq ($(DEBUG),1)
 override CFLAGS += -DDEBUG -O0 -g
 endif
 
+ifeq ($(PROJECT_NAME),TF-PSA-Crypto)
+CLIENT_LIBS := -Lclient_libs -lpsaclient -ltfpsacrypto
+SERVER_LIBS := -Lserver_libs -ltfpsacrypto
+
+COMMON_INCLUDE := -I./include \
+                  -I$(TF_PSA_CRYPTO_PATH)/include \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/builtin/include \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/everest/include \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/everest/include/tf-psa-crypto/private/everest \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/everest/include/tf-psa-crypto/private/everest/kremlib \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/p256-m/p256-m/include \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/p256-m/p256-m/include/p256-m \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/p256-m/p256-m_driver_interface \
+                  -I$(TF_PSA_CRYPTO_PATH)/drivers/pqcp/include \
+                  -I$(TF_PSA_CRYPTO_PATH)/tests/include/test
+else
 CLIENT_LIBS := -Lclient_libs -lpsaclient -lmbedtls -lmbedx509 -lmbedcrypto
 SERVER_LIBS := -Lserver_libs -lmbedcrypto
 
 COMMON_INCLUDE := -I./include -I$(MBEDTLS_PATH)/include \
 	$(TF_PSA_CRYPTO_LIBRARY_PUBLIC_INCLUDE)
+endif
 
 GENERATED_MANIFEST_H_FILES = \
 	include/psa_manifest/manifest.h \
@@ -93,16 +117,23 @@ src/psa_functions_codes.h src/psa_sim_crypto_client.c src/psa_sim_crypto_server.
 src/psa_functions_codes.h src/psa_sim_crypto_client.c src/psa_sim_crypto_server.c: src/psa_sim_generate.pl
 	cd $(TF_PSA_CRYPTO_PATH) && $(abspath src/psa_sim_generate.pl)
 
-# Build MbedTLS libraries (crypto, x509 and tls) and copy them locally to
-# build client/server applications.
+# Build libraries locally for the client/server applications.
 #
-# Note: these rules assume that mbedtls_config.h is already configured by all.sh.
+# Note: these rules assume that the library is already configured by all.sh.
 # If not using all.sh then the user must do it manually.
 client_libs: client_libs/libpsaclient
 client_libs server_libs:
+ifeq ($(PROJECT_NAME),TF-PSA-Crypto)
+	mkdir -p $@
+	cmake -S "$(TF_PSA_CRYPTO_PATH)" -B "$@" -DCMAKE_C_FLAGS="$(CFLAGS)" \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY="$(abspath $@)"
+	cmake --build "$@" --target tfpsacrypto
+else
 	$(MAKE) -C $(MBEDTLS_PATH)/library CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" libmbedcrypto.a libmbedx509.a libmbedtls.a
 	mkdir -p $@
 	cp $(MBEDTLS_PATH)/library/libmbed*.a $@/
+endif
 
 clean_server_intermediate_files:
 	rm -f $(PARTITION_SERVER_BOOTSTRAP)

@@ -157,7 +157,11 @@ helper_psasim_config() {
         scripts/config.py unset-all MBEDTLS_SHA256_USE_.*_CRYPTO_
         scripts/config.py unset-all MBEDTLS_SHA512_USE_.*_CRYPTO_
     else
-        scripts/config.py crypto_full
+        if in_tf_psa_crypto_repo; then
+            scripts/config.py full
+        else
+            scripts/config.py crypto_full
+        fi
         scripts/config.py unset MBEDTLS_PSA_CRYPTO_BUILTIN_KEYS
         if in_mbedtls_repo && in_3_6_branch; then
             # We need to match the client with MBEDTLS_PSA_CRYPTO_SE_C
@@ -174,7 +178,9 @@ helper_psasim_config() {
 # already copied to psasim folder at this point.
 helper_psasim_cleanup_before_client() {
     # Clean up library files
-    make -C library clean
+    if in_mbedtls_repo; then
+        make -C library clean
+    fi
 
     # Restore files that were backup before building library files. This
     # includes $CONFIG_H and $CRYPTO_CONFIG_H.

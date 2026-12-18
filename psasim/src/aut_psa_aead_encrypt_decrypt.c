@@ -4,21 +4,6 @@
  */
 
 #include "psa/crypto.h"
-/*
- * Temporary hack: psasim’s Makefile only does:
- *  -Itests/psa-client-server/psasim/include
- *  -I$(MBEDTLS_ROOT_PATH)/include
- *  -I$(MBEDTLS_ROOT_PATH)/tf-psa-crypto/include
- *  -I$(MBEDTLS_ROOT_PATH)/tf-psa-crypto/drivers/builtin/include
- * None of those cover tf-psa-crypto/core, so we rely on the
- * “-I$(MBEDTLS_ROOT_PATH)/include” entry plus a parent-relative
- * include "../tf-psa-crypto/core/tf_psa_crypto_common.h" in order to pull in tf_psa_crypto_common.h here,
- * which in turn gets MBEDTLS_ATTRIBUTE_UNTERMINATED_STRING (to silence the
- * new GCC-15 unterminated-string-initialization warning).
- * See GitHub issue #10223 for the proper long-term fix.
- * https://github.com/Mbed-TLS/mbedtls/issues/10223
- */
-#include "../tf-psa-crypto/core/tf_psa_crypto_common.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,9 +25,7 @@ int psa_aead_encrypt_decrypt_main(void)
     uint8_t encrypt[BUFFER_SIZE] = { 0 };
     uint8_t decrypt[BUFFER_SIZE] = { 0 };
     const uint8_t plaintext[] = "Hello World!";
-    /* We need to tell the compiler that we meant to leave out the null character. */
-    const uint8_t key_bytes[32] MBEDTLS_ATTRIBUTE_UNTERMINATED_STRING =
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const uint8_t key_bytes[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     uint8_t nonce[PSA_AEAD_NONCE_LENGTH(PSA_KEY_TYPE_AES, PSA_ALG_CCM)];
     size_t nonce_length = sizeof(nonce);
     size_t ciphertext_length;
@@ -60,7 +43,7 @@ int psa_aead_encrypt_decrypt_main(void)
     psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
     psa_set_key_bits(&attributes, 256);
 
-    status = psa_import_key(&attributes, key_bytes, sizeof(key_bytes), &key_id);
+    status = psa_import_key(&attributes, key_bytes, sizeof(key_bytes) - 1, &key_id);
     if (status != PSA_SUCCESS) {
         printf("psa_import_key failed\n");
         return EXIT_FAILURE;
@@ -87,7 +70,7 @@ int psa_aead_encrypt_decrypt_main(void)
     printf("AES-CCM encryption:\n");
     printf("- Plaintext: '%s':\n", plaintext);
     printf("- Key: ");
-    print_bytestr(key_bytes, sizeof(key_bytes));
+    print_bytestr(key_bytes, sizeof(key_bytes) - 1);
     printf("\n- Nonce: ");
     print_bytestr(nonce, nonce_length);
     printf("\n- No additional data\n");
