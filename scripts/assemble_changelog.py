@@ -126,7 +126,7 @@ class TextChangelogFormat(ChangelogFormat):
         top_version_start = m.start(1)
         top_version_end = m.end(2)
         top_version_title = m.group(1)
-        top_version_body = m.group(2).strip('\n') + '\n'
+        top_version_body = m.group(2).rstrip('\n') + '\n'
         name = re.match(cls._name_re, top_version_title).group(1)
         if cls.is_released_version(top_version_title):
             top_version_end = top_version_start
@@ -190,9 +190,20 @@ class ChangeLog:
     _incomplete_version_number_re = re.compile(r'.*\.[A-Za-z]')
     _only_url_re = re.compile(r'^\s*\w+://\S+\s*$')
     _has_url_re = re.compile(r'.*://.*')
+    _entry_start_re = re.compile(r' {3}\* \S')
+    _continuation_re = re.compile(r' {5,}\S')
 
-    def add_categories_from_text(self, filename, line_offset,
-                                 text, allow_unknown_category):
+    @classmethod
+    def valid_entry_line(cls, line, first_line):
+        """Each category starts with a bullet and may contain further bullets."""
+        if cls._entry_start_re.match(line):
+            return True
+        if first_line:
+            return False
+        return not line or cls._continuation_re.match(line) is not None
+
+    def add_categories_from_text(self, filename, line_offset, text,
+                                 entry_file=False):
         """Parse a version section or entry file."""
         try:
             categories = self.format.split_categories(text)
@@ -200,22 +211,25 @@ class ChangeLog:
             raise InputFormatError(filename, line_offset + e.line_offset,
                                    e.error_message)
         for category in categories:
-            if not allow_unknown_category and \
-               category.name not in self.categories:
+            if category.name not in self.categories:
                 raise InputFormatError(filename,
                                        line_offset + category.title_line,
                                        'Unknown category: "{}"',
                                        category.name)
 
-            body_split = category.body.splitlines()
-
-            for line_number, line in enumerate(body_split, 1):
+            body_start = line_offset + category.body_line
+            for line_number, line in enumerate(category.body.splitlines(), body_start):
+                first_line = line_number == body_start
+                if entry_file and not self.valid_entry_line(line, first_line):
+                    raise InputFormatError(
+                        filename, line_number,
+                        'Expected 3 spaces, an asterisk, a space and text' if first_line else
+                        'Expected a new bullet or a continuation indented by at least 5 spaces')
                 if not self._only_url_re.match(line) and \
                    len(line) > MAX_LINE_LENGTH:
                     long_url_msg = '. URL exceeding length limit must be alone in its line.' \
                         if self._has_url_re.match(line) else ""
-                    raise InputFormatError(filename,
-                                           category.body_line + line_number,
+                    raise InputFormatError(filename, line_number,
                                            'Line is longer than allowed: '
                                            'Length {} (Max {}){}',
                                            len(line), MAX_LINE_LENGTH,
@@ -239,15 +253,22 @@ class ChangeLog:
         for category in STANDARD_CATEGORIES:
             self.categories[category] = ''
         offset = (self.header + self.top_version_title).count('\n') + 1
-
-        self.add_categories_from_text(input_stream.name, offset,
-                                      top_version_body, True)
+        # Count blank lines before the first category in source locations.
+        body = top_version_body.lstrip('\n')
+        offset += len(top_version_body) - len(body)
+        self.add_categories_from_text(input_stream.name, offset, body)
 
     def add_file(self, input_stream):
         """Add changelog entries from a file.
         """
+        text = input_stream.read()
+        if not text.strip():
+            raise InputFormatError(input_stream.name, 1, 'Empty changelog entry file')
+        if not text.endswith('\n'):
+            raise InputFormatError(input_stream.name, text.count('\n') + 1,
+                                   'File does not end with a newline')
         self.add_categories_from_text(input_stream.name, 1,
-                                      input_stream.read(), False)
+                                      text, entry_file=True)
 
     def write(self, filename):
         """Write the changelog to the specified file.
