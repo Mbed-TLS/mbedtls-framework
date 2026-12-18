@@ -7,6 +7,9 @@ When making an Mbed TLS >=4 release, the tf-psa-crypto submodule should
 already contain a TF-PSA-Crypto release candidate with committed generated files.
 Run --only-step=genfiles in TF-PSA-Crypto first, then update the Mbed TLS
 submodule pointer. Run --only-step=genfiles in Mbed TLS before archiving.
+The version step commits any requested shared library version changes
+separately from the product version. Omitted SO versions stay unchanged.
+The script rejects SO downgrades before making any commits.
 This script will update the checked out git branch, if any.
 On normal exit, the worktree contains the release candidate commit.
 
@@ -109,6 +112,10 @@ class Options(typing.NamedTuple):
     release_version: str
     # GNU tar command.
     tar_command: str
+    # Optional shared library versions for the current product.
+    so_crypto: Optional[int] = None
+    so_tls: Optional[int] = None
+    so_x509: Optional[int] = None
 
 DEFAULT_OPTIONS = Options(
     artifact_directory=None,
@@ -204,6 +211,30 @@ class Info:
             self._release_version = self.old_version
         self._product_machine_name = \
             self._product_machine_name_from_human_name(self._product_human_name)
+
+    def current_so_version(self, library: str) -> int:
+        """Read the SO version from the files updated by bump_version.sh."""
+        cmake = self.top_dir / 'CMakeLists.txt'
+        if self.product_machine_name == 'tf-psa-crypto':
+            pattern = r'set\(TF_PSA_CRYPTO_SOVERSION\s+(\d+)\)'
+        elif self.old_version.startswith('3.6.'):
+            cmake = self.top_dir / 'library/CMakeLists.txt'
+            pattern = (r'set_target_properties\(\$\{mbed' + library +
+                       r'_target\} .* SOVERSION (\d+)\)')
+        else:
+            pattern = rf'set\(MBEDTLS_{library.upper()}_SOVERSION\s+(\d+)\)'
+        match = re.search(r'^\s*' + pattern, cmake.read_text(encoding='utf-8'), re.MULTILINE)
+        if not match:
+            raise InformationGatheringError(f'Cannot determine --so-{library} from {cmake}')
+        current = int(match.group(1))
+        if self.product_machine_name == 'mbedtls':
+            makefile = self.top_dir / 'library/Makefile'
+            match = re.search(rf'^SOEXT_{library.upper()}\?=so\.(\d+)$',
+                              makefile.read_text(encoding='utf-8'), re.MULTILINE)
+            if not match or int(match.group(1)) != current:
+                raise InformationGatheringError(
+                    f'Inconsistent --so-{library} in {cmake} and {makefile}')
+        return current
 
     @property
     def product_human_name(self) -> str:
@@ -440,14 +471,9 @@ class AssembleChangelogStep(Step):
 
 
 class BumpVersionStep(Step):
-    """Bump the product version and commit the result.
-
-    Do nothing if the product version is already as expected.
+    """Bump the product version and optionally the shared library versions.
 
     Note: this step does not check or affect submodules.
-
-    Note: this step does not currently handle ABI version bumps,
-    only product version bumps.
     """
 
     @classmethod
@@ -462,13 +488,40 @@ class BumpVersionStep(Step):
         'tests/suites',
     ]
 
+    def __init__(self, options: Options, info: Info) -> None:
+        super().__init__(options, info)
+        # All steps are initialized before the changelog step can commit.
+        if (info.product_machine_name == 'tf-psa-crypto' and
+                (options.so_tls is not None or options.so_x509 is not None)):
+            raise InformationGatheringError('TF-PSA-Crypto only supports --so-crypto')
+        self.so_args = []  # type: List[str]
+        for library in ('crypto', 'tls', 'x509'):
+            version = getattr(options, 'so_' + library)
+            if version is None:
+                continue
+            current = info.current_so_version(library)
+            if version < current:
+                raise InformationGatheringError(
+                    f'Cannot downgrade --so-{library} from {current} to {version}')
+            if version > current:
+                self.so_args.extend(['--so-' + library, str(version)])
+
     def run(self) -> None:
-        """Bump the product version if needed."""
-        subprocess.check_call(['scripts/bump_version.sh',
-                               '--version', self.info.version],
-                              cwd=self.info.top_dir)
-        self.git_commit_maybe(self.FILES_WITH_VERSION,
-                              'Bump version to ' + self.info.version)
+        """Keep SO adjustments separate so they can be reviewed independently."""
+        command = ['scripts/bump_version.sh', '--version', self.info.version]
+        # The shell scripts also read these variables from the environment.
+        # Only apply values explicitly requested for this product.
+        env = os.environ.copy()
+        for name in ('SO_CRYPTO', 'SO_TLS', 'SO_X509'):
+            env.pop(name, None)
+        files = self.FILES_WITH_VERSION.copy()
+        if self.info.product_machine_name == 'mbedtls':
+            files.extend(['library/CMakeLists.txt', 'library/Makefile'])
+        subprocess.check_call(command, cwd=self.info.top_dir, env=env)
+        self.git_commit_maybe(files, 'Bump version to ' + self.info.version)
+        if self.so_args:
+            subprocess.check_call(command + self.so_args, cwd=self.info.top_dir, env=env)
+            self.git_commit_maybe(files, 'Bump shared library versions ' + ' '.join(self.so_args))
 
 
 class GeneratedFilesStep(Step):
@@ -793,6 +846,12 @@ def run(options: Options,
         step.assert_preconditions()
         step.run()
 
+def so_version(value: str) -> int:
+    """Parse a non-negative shared library version."""
+    if not re.fullmatch(r'[0-9]+', value):
+        raise argparse.ArgumentTypeError('expected a non-negative integer')
+    return int(value)
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -820,6 +879,12 @@ def main() -> None:
                         help='Release date (YYYY-mm-dd) (default: today)')
     parser.add_argument('--release-version', '-r',
                         help='The version to release (default/empty: from ChangeLog)')
+    parser.add_argument('--so-crypto', type=so_version, metavar='N',
+                        help='SO version of libtfpsacrypto or libmbedcrypto')
+    parser.add_argument('--so-tls', type=so_version, metavar='N',
+                        help='SO version of libmbedtls (Mbed TLS only)')
+    parser.add_argument('--so-x509', type=so_version, metavar='N',
+                        help='SO version of libmbedx509 (Mbed TLS only)')
     parser.add_argument('--tar-command',
                         help='GNU tar command')
     parser.add_argument('--to-step', '-t', metavar='STEP',
@@ -845,10 +910,16 @@ def main() -> None:
         ignore_submodules=args.ignore_submodules,
         release_date=args.release_date,
         release_version=args.release_version,
+        so_crypto=args.so_crypto,
+        so_tls=args.so_tls,
+        so_x509=args.so_x509,
         tar_command=args.tar_command)
 
-    run(options, args.directory,
-        from_step=args.from_step, to_step=args.to_step)
+    try:
+        run(options, args.directory,
+            from_step=args.from_step, to_step=args.to_step)
+    except InformationGatheringError as error:
+        parser.error(str(error))
 
 if __name__ == '__main__':
     main()
